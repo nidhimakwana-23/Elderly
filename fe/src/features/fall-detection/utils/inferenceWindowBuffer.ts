@@ -33,6 +33,17 @@ export class InferenceWindowBuffer {
    */
   public pushFrame(frame: PoseFrame): void {
     if (!frame || !Array.isArray(frame.landmarks)) return;
+    // Reject frames where no body pose was detected or landmark quality is zero
+    if (frame.quality && !frame.quality.poseDetected) return;
+
+    // If gap between consecutive detections exceeds 1000ms, user stepped out or camera restarted.
+    // Reset buffer so we don't compute artificial velocity across the gap.
+    if (this.frames.length > 0) {
+      const prevTimestamp = this.frames[this.frames.length - 1].timestampMs;
+      if (frame.timestampMs - prevTimestamp > 1000) {
+        this.frames = [];
+      }
+    }
 
     this.frames.push(frame);
 

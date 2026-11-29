@@ -12,7 +12,6 @@ import { useFallDetection } from '../hooks/useFallDetection';
 import { useFallConfirmation } from '../hooks/useFallConfirmation';
 import { clearCanvas, drawPose } from '../utils/poseDrawing';
 import { serializePoseResult } from '../utils/poseSerializer';
-import { EXPECTED_LANDMARK_COUNT, type PoseFrame } from '../types/pose-sequence.types';
 import type { PosePresenceStatus, PoseStats } from '../types/pose.types';
 import { History } from 'lucide-react';
 
@@ -189,22 +188,11 @@ export const FallDetectionDemoPage: React.FC<FallDetectionDemoPageProps> = ({
           // Milestone D: Ingest into continuous real-time fall detection pipeline
           const frameIndex = liveFrameIndexRef.current++;
           const serialized = serializePoseResult(result, timestampMs, frameIndex);
-          const livePoseFrame: PoseFrame = serialized || {
-            timestampMs: Math.round(timestampMs),
-            frameIndex,
-            landmarks: Array.from({ length: EXPECTED_LANDMARK_COUNT }, () => ({
-              x: 0,
-              y: 0,
-              z: 0,
-              visibility: 0,
-            })),
-            quality: {
-              poseDetected: false,
-              validLandmarkCount: 0,
-              expectedLandmarkCount: EXPECTED_LANDMARK_COUNT,
-            },
-          };
-          ingestPoseFrameRef.current(livePoseFrame);
+          // Only ingest valid detected poses — NEVER push empty 0-coordinate dummy frames
+          // which cause artificial downward velocity spikes and false fall alerts!
+          if (serialized && serialized.quality.poseDetected && serialized.quality.validLandmarkCount >= 11) {
+            ingestPoseFrameRef.current(serialized);
+          }
 
           const ctx = canvas.getContext('2d');
           if (ctx) {

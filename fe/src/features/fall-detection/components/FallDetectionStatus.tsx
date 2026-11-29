@@ -52,19 +52,19 @@ export const FallDetectionStatus: React.FC<FallDetectionStatusProps> = ({ state,
         <div className="flex justify-between items-center text-xs text-gray-600 mb-1">
           <span className="font-medium">Fall Risk Probability</span>
           <span className="font-bold font-mono">
-            {scorePercent}% (Threshold: 10%)
+            {scorePercent}% (Threshold: 50%)
           </span>
         </div>
         <div className="w-full h-3 bg-gray-100 rounded-full overflow-hidden relative border border-gray-200">
-          {/* Threshold marker at 10% */}
+          {/* Threshold marker at 50% */}
           <div
             className="absolute top-0 bottom-0 w-0.5 bg-red-400 z-10"
-            style={{ left: '10%' }}
-            title="Decision Threshold (0.1)"
+            style={{ left: '50%' }}
+            title="Decision Threshold (0.50)"
           />
           <div
             className={`h-full transition-all duration-300 ${
-              scorePercent >= 10 ? 'bg-red-500' : scorePercent >= 5 ? 'bg-amber-400' : 'bg-emerald-500'
+              scorePercent >= 50 ? 'bg-red-500' : scorePercent >= 35 ? 'bg-amber-400' : 'bg-emerald-500'
             }`}
             style={{ width: `${scorePercent}%` }}
           />

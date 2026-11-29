@@ -157,19 +157,29 @@ def normalize_coordinates_and_extract_anchor(
     coords_norm = np.zeros_like(coords)
     hip_global_y = np.zeros(T, dtype=np.float32)
 
+    last_valid_hip = None
     for t in range(T):
         # Hip center
         hip_valid = validity[t, LEFT_HIP] and validity[t, RIGHT_HIP]
         if hip_valid:
             hip_center = (coords[t, LEFT_HIP] + coords[t, RIGHT_HIP]) / 2.0
+            last_valid_hip = hip_center
         elif validity[t, LEFT_HIP]:
             hip_center = coords[t, LEFT_HIP]
+            last_valid_hip = hip_center
         elif validity[t, RIGHT_HIP]:
             hip_center = coords[t, RIGHT_HIP]
+            last_valid_hip = hip_center
         else:
-            # Fallback to mean of any valid landmarks or origin
+            # Fallback to mean of any valid landmarks or last known valid hip
             valid_pts = coords[t, validity[t]]
-            hip_center = valid_pts.mean(axis=0) if len(valid_pts) > 0 else np.zeros(3)
+            if len(valid_pts) > 0:
+                hip_center = valid_pts.mean(axis=0)
+                last_valid_hip = hip_center
+            elif last_valid_hip is not None:
+                hip_center = last_valid_hip
+            else:
+                hip_center = np.array([0.5, 0.7, 0.0], dtype=np.float32)
 
         hip_global_y[t] = hip_center[1]
 
@@ -193,6 +203,20 @@ def normalize_coordinates_and_extract_anchor(
         scale = torso_len if torso_len > 0.05 else 0.25  # Fallback scale
 
         coords_norm[t] = (coords[t] - hip_center) / scale
+
+    # Backward-fill early frames if person was only detected after frame 0
+    # to avoid false downward jump velocity from 0.0 to detected hip Y
+    first_valid_y = None
+    for y in hip_global_y:
+        if y > 0.1:
+            first_valid_y = y
+            break
+    if first_valid_y is not None:
+        for idx in range(T):
+            if hip_global_y[idx] <= 0.1:
+                hip_global_y[idx] = first_valid_y
+            else:
+                break
 
     return coords_norm, hip_global_y
 

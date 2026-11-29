@@ -11,7 +11,7 @@ import type {
 } from '../types/fall-detection.types';
 
 export const DEFAULT_TEMPORAL_CONFIG: TemporalEngineConfig = {
-  optimalThreshold: 0.1, // Aligned with model optimal_threshold in metadata.json
+  optimalThreshold: 0.45, // Aligned with Kaggle-trained model operating threshold (0.45-0.50)
   consecutiveRequired: 2, // At least 2 consecutive high-risk windows
   windowDurationMs: 2500,
   minFramesPerWindow: 25,
@@ -94,8 +94,12 @@ export class TemporalConfirmationEngine {
 
     this.lastFallScore = prediction.fall_score;
 
-    // Check against operating threshold
-    if (prediction.fall_score >= this.config.optimalThreshold) {
+    // Check against operating threshold and model classification label
+    // If prediction.label is 'normal' and score is low, do not trigger false alarm
+    const isFallCandidate =
+      prediction.label === 'fall' || prediction.fall_score >= this.config.optimalThreshold;
+
+    if (isFallCandidate) {
       this.consecutiveCount += 1;
       this.lastCandidateMs = nowMs;
 

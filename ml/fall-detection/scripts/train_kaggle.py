@@ -18,6 +18,7 @@ import os
 import glob
 import json
 import math
+import random
 import shutil
 import sys
 import time
@@ -56,7 +57,7 @@ import numpy as np
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.impute import SimpleImputer
 from sklearn.metrics import classification_report, f1_score, precision_recall_curve, roc_auc_score
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import train_test_split, GroupShuffleSplit
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
@@ -95,8 +96,21 @@ FEATURE_NAMES = [
 ]
 
 
+def is_valid_task_model(path: str) -> bool:
+    """Verifies that the .task model file exists, is non-empty, and is a valid zip archive."""
+    if not os.path.exists(path):
+        return False
+    if os.path.getsize(path) < 5_000_000:  # MediaPipe pose model is ~5.78 MB
+        return False
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            return len(zf.namelist()) > 0
+    except Exception:
+        return False
+
+
 def ensure_pose_landmarker_model() -> str:
-    """Ensures pose_landmarker_lite.task is downloaded before parallel workers start."""
+    """Ensures pose_landmarker_lite.task is downloaded, validated, and intact."""
     candidates = [
         "/kaggle/working/pose_landmarker_lite.task",
         "pose_landmarker_lite.task",
@@ -104,17 +118,42 @@ def ensure_pose_landmarker_model() -> str:
     ]
     for p in candidates:
         if os.path.exists(str(p)):
-            return str(p)
+            if is_valid_task_model(str(p)):
+                return str(p)
+            else:
+                print(f"Removing corrupt or incomplete model file at {p}...", flush=True)
+                try:
+                    os.remove(str(p))
+                except Exception:
+                    pass
 
     target_dir = Path("/kaggle/working") if Path("/kaggle/working").exists() else Path.cwd()
     target_path = str(target_dir / "pose_landmarker_lite.task")
-    if os.path.exists(target_path):
-        return target_path
+    temp_path = str(target_dir / "pose_landmarker_lite.task.tmp")
 
-    print(f"Downloading pose_landmarker_lite.task (~9MB) to {target_path}...", flush=True)
+    if os.path.exists(target_path):
+        if is_valid_task_model(target_path):
+            return target_path
+        try:
+            os.remove(target_path)
+        except Exception:
+            pass
+
+    print(f"Downloading pose_landmarker_lite.task (~5.8MB) to {target_path}...", flush=True)
     url = "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task"
-    urllib.request.urlretrieve(url, target_path)
-    print(f"Model saved to {target_path}", flush=True)
+
+    if os.path.exists(temp_path):
+        try:
+            os.remove(temp_path)
+        except Exception:
+            pass
+
+    urllib.request.urlretrieve(url, temp_path)
+    if not is_valid_task_model(temp_path):
+        raise RuntimeError(f"Downloaded model at {temp_path} is corrupt or failed zip verification.")
+
+    os.replace(temp_path, target_path)
+    print(f"Model verified and saved to {target_path} ({os.path.getsize(target_path)} bytes)", flush=True)
     return target_path
 
 
@@ -314,6 +353,13 @@ def extract_features_from_window(timestamps_ms, coords_raw, validity, visibility
         torso_lengths[t] = t_len
         bbox_heights[t] = b_h
 
+    # Moving average temporal smoothing across 3 frames to eliminate sensor jitter
+    smoothing_window = 3
+    if smoothing_window > 1 and T >= smoothing_window:
+        kernel = np.ones(smoothing_window, dtype=np.float32) / smoothing_window
+        torso_angles = np.convolve(torso_angles, kernel, mode="same")
+        hip_y = np.convolve(hip_y, kernel, mode="same")
+
     timestamps_s = timestamps_ms / 1000.0
     dt = np.diff(timestamps_s)
     dt[dt <= 0] = 0.05
@@ -376,7 +422,11 @@ _worker_detector: Optional[UniversalPoseDetector] = None
 def _init_worker():
     """Initializes a per-process UniversalPoseDetector inside worker processes."""
     global _worker_detector
-    _worker_detector = UniversalPoseDetector(verbose=False)
+    try:
+        _worker_detector = UniversalPoseDetector(verbose=False)
+    except Exception as e:
+        print(f"Worker process initialization warning: {e}", flush=True)
+        _worker_detector = None
 
 
 def _process_video_task(
@@ -392,7 +442,11 @@ def _process_video_task(
 
     global _worker_detector
     if _worker_detector is None:
-        _worker_detector = UniversalPoseDetector(verbose=False)
+        try:
+            _worker_detector = UniversalPoseDetector(verbose=False)
+        except Exception as e:
+            elapsed = time.time() - t0
+            return (v_path, label, False, 0, 0, elapsed, [], [], f"Detector init failed: {e}")
 
     try:
         timestamps, coords, validity, visibility = extract_landmarks_from_video(
@@ -410,6 +464,7 @@ def _process_video_task(
         video_duration = t_end - t_start
         video_X = []
         video_y = []
+        raw_windows = []
 
         # Case 1: Video is shorter than 2.5s (or close to it)
         if video_duration < window_duration_ms:
@@ -429,8 +484,7 @@ def _process_video_task(
             resampled_hip = (resampled_coords[:, LEFT_HIP, 1] + resampled_coords[:, RIGHT_HIP, 1]) / 2.0
             if float(np.mean(resampled_val)) >= 0.15:
                 feats = extract_features_from_window(resampled_ts, resampled_coords, resampled_val, resampled_vis, resampled_hip)
-                video_X.append(feats)
-                video_y.append(label)
+                raw_windows.append(feats)
 
         # Case 2: Video is >= 2.5s -> slide with stride
         else:
@@ -448,10 +502,64 @@ def _process_video_task(
 
                     if float(np.mean(w_val)) >= 0.15:
                         feats = extract_features_from_window(w_ts, w_coords, w_val, w_vis, w_hip)
-                        video_X.append(feats)
-                        video_y.append(label)
+                        raw_windows.append(feats)
 
                 w_start += stride_ms
+
+        if not raw_windows:
+            return (v_path, label, True, len(timestamps), 0, elapsed, [], [], "")
+
+        # Clean Window Label Assignment:
+        # In a Normal video, all windows are labeled 0 (Normal).
+        if label == 0:
+            for w in raw_windows:
+                video_X.append(w)
+                video_y.append(0)
+        else:
+            # In a Fall video, untrimmed footage contains upright walking BEFORE the fall.
+            # Labeling walking windows as '1' severely poisons the model and causes the ~50%
+            # probability ambiguity bug. We isolate genuine fall dynamics vs upright ADL.
+            fall_windows = []
+            adl_windows = []
+
+            for w in raw_windows:
+                t_max = w[1]       # torso_angle_max
+                t_range = w[3]     # torso_angle_range
+                ar_mean = w[4]     # aspect_ratio_mean
+                horiz_ratio = w[9] # horizontal_duration_ratio
+                hip_delta = w[12]  # hip_y_delta
+                hip_down_vel = w[13] # hip_max_downward_velocity
+
+                # Dynamic fall signature: sudden tilt/descent or recumbent lying state
+                is_fall = (
+                    (t_max >= 50.0 and (t_range >= 28.0 or hip_delta >= 0.08)) or
+                    (hip_down_vel >= 0.25 and t_max >= 40.0) or
+                    (horiz_ratio >= 0.35 and ar_mean >= 0.65)
+                )
+
+                # Upright walking/standing posture (pre-fall or post-recovery)
+                is_upright = (
+                    t_max < 35.0 and t_range < 20.0 and hip_down_vel < 0.15 and hip_delta < 0.05
+                )
+
+                if is_fall:
+                    fall_windows.append(w)
+                elif is_upright:
+                    adl_windows.append(w)
+
+            if fall_windows:
+                for fw in fall_windows:
+                    video_X.append(fw)
+                    video_y.append(1)
+                # Keep a balanced portion of pre-fall upright windows as clean hard negative ADL samples
+                for aw in adl_windows[:max(1, len(fall_windows))]:
+                    video_X.append(aw)
+                    video_y.append(0)
+            else:
+                # Robust fallback if heuristic is missed: pick the window with highest kinematic energy
+                best_idx = int(np.argmax([w[3] + w[13] * 40.0 for w in raw_windows]))
+                video_X.append(raw_windows[best_idx])
+                video_y.append(1)
 
         return (v_path, label, True, len(timestamps), len(video_X), elapsed, video_X, video_y, "")
     except Exception as e:
@@ -463,10 +571,12 @@ def build_dataset_from_kaggle(
     dataset_root: str,
     max_videos_per_class: int = 150,
     num_workers: Optional[int] = None,
-) -> Tuple[np.ndarray, np.ndarray]:
-    """Scans Kaggle dataset videos, runs MediaPipe in parallel across worker processes,
-
-    generates 2.5s sliding windows, and extracts features.
+    random_seed: int = 42,
+    shuffle: bool = True,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Scans Kaggle dataset videos, randomly samples balanced videos across the entire dataset,
+    runs MediaPipe in parallel across worker processes, generates 2.5s sliding windows,
+    and extracts features.
     """
     # Ensure model is pre-downloaded in main process before spawning workers
     if not (hasattr(mp, "solutions") and hasattr(mp.solutions, "pose")):
@@ -485,10 +595,10 @@ def build_dataset_from_kaggle(
         print(f"WARNING: No video files found in {dataset_root}! Check paths:", flush=True)
         if Path("/kaggle/input").exists():
             print(f"Contents of /kaggle/input: {[str(p) for p in Path('/kaggle/input').glob('*')]}", flush=True)
-        return np.array([]), np.array([])
+        return np.array([]), np.array([]), np.array([])
 
-    fall_count, normal_count = 0, 0
-    selected_videos = []
+    fall_videos = []
+    normal_videos = []
     not_fall_keywords = [
         "no_fall", "no-fall", "nofall",
         "not_fall", "not-fall", "notfall",
@@ -503,23 +613,32 @@ def build_dataset_from_kaggle(
         # Check for No_Fall / ADL / Normal indicators first
         is_not_fall = any(term in rel_path for term in not_fall_keywords) or any(term in fn for term in not_fall_keywords)
         is_fall = (not is_not_fall) and ("fall" in rel_path or "fall" in fn)
-        label = 1 if is_fall else 0
 
-        if label == 1:
-            if fall_count >= max_videos_per_class:
-                continue
-            fall_count += 1
-            selected_videos.append((v_path, label))
+        if is_fall:
+            fall_videos.append(v_path)
         else:
-            if normal_count >= max_videos_per_class:
-                continue
-            normal_count += 1
-            selected_videos.append((v_path, label))
+            normal_videos.append(v_path)
 
-    print(f"Selected {len(selected_videos)} videos ({fall_count} Fall, {normal_count} Normal) for processing.", flush=True)
+    print(f"Total dataset pool: {len(fall_videos)} Fall videos, {len(normal_videos)} Normal/ADL videos.", flush=True)
+
+    # Randomly shuffle pools so selection is diverse and not restricted to the first few alphabetical folders/subjects
+    if shuffle:
+        rng = random.Random(random_seed)
+        rng.shuffle(fall_videos)
+        rng.shuffle(normal_videos)
+        print(f"Randomly shuffled video pools across all subjects, rooms, and fall types (seed={random_seed}).", flush=True)
+
+    selected_fall = fall_videos[:max_videos_per_class] if max_videos_per_class else fall_videos
+    selected_normal = normal_videos[:max_videos_per_class] if max_videos_per_class else normal_videos
+
+    selected_videos = [(p, 1) for p in selected_fall] + [(p, 0) for p in selected_normal]
+    if shuffle:
+        rng.shuffle(selected_videos)
+
+    print(f"Selected {len(selected_videos)} videos ({len(selected_fall)} Fall, {len(selected_normal)} Normal) for processing.", flush=True)
 
     if not selected_videos:
-        return np.array([]), np.array([])
+        return np.array([]), np.array([]), np.array([])
 
     if num_workers is None:
         cpu_cnt = os.cpu_count() or 2
@@ -536,7 +655,7 @@ def build_dataset_from_kaggle(
         for v_path, label in selected_videos
     ]
 
-    X, y = [], []
+    X, y, video_ids = [], [], []
     start_time = time.time()
     total_videos = len(tasks)
 
@@ -551,6 +670,7 @@ def build_dataset_from_kaggle(
             if success and n_windows > 0:
                 X.extend(video_X)
                 y.extend(video_y)
+                video_ids.extend([v_name] * len(video_X))
                 print(
                     f"[{idx}/{total_videos}] Done ({label_str}) {v_name} "
                     f"({n_frames} frames, {n_windows} windows, {elapsed:.1f}s) | Total windows: {len(X)}",
@@ -572,7 +692,7 @@ def build_dataset_from_kaggle(
 
     total_time = time.time() - start_time
     print(f"\nCompleted parallel feature extraction in {total_time:.1f}s. Extracted {len(X)} windows.", flush=True)
-    return np.array(X, dtype=np.float32), np.array(y, dtype=np.int32)
+    return np.array(X, dtype=np.float32), np.array(y, dtype=np.int32), np.array(video_ids)
 
 
 def main():
@@ -593,11 +713,19 @@ def main():
 
     print(f"Using dataset path: {dataset_root}", flush=True)
 
-    # Allow overriding worker count via NUM_WORKERS env var, default to auto-detected CPU count
+    # Allow overriding worker count, max videos, and random seed via env vars
     num_workers = int(os.environ["NUM_WORKERS"]) if os.environ.get("NUM_WORKERS") else None
+    random_seed = int(os.environ["RANDOM_SEED"]) if os.environ.get("RANDOM_SEED") else 42
+    max_videos = int(os.environ["MAX_VIDEOS"]) if os.environ.get("MAX_VIDEOS") else 150
 
-    print("\n--- Step 1: Extracting features from Kaggle videos (Parallel) ---", flush=True)
-    X, y = build_dataset_from_kaggle(dataset_root, max_videos_per_class=150, num_workers=num_workers)
+    print("\n--- Step 1: Extracting features from Kaggle videos (Parallel & Randomly Sampled) ---", flush=True)
+    X, y, video_ids = build_dataset_from_kaggle(
+        dataset_root,
+        max_videos_per_class=max_videos,
+        num_workers=num_workers,
+        random_seed=random_seed,
+        shuffle=True,
+    )
 
     if len(X) < 10:
         print("ERROR: Too few samples extracted (< 10). Check dataset path or video decoding.", flush=True)
@@ -611,12 +739,19 @@ def main():
         print(f"ERROR: Insufficient class balance (Falls: {n_falls}, Normal: {n_normal}). Both classes must have at least 5 samples.", flush=True)
         return
 
-    # Train / Val split (80/20 stratified)
-    X_train, X_val, y_train, y_val = train_test_split(
-        X, y, test_size=0.20, random_state=42, stratify=y
-    )
-
-    print(f"Train samples: {len(X_train)} | Val samples: {len(X_val)}", flush=True)
+    # Train / Val split grouped by video_id to prevent data leakage!
+    unique_vids = len(np.unique(video_ids))
+    if unique_vids >= 5:
+        gss = GroupShuffleSplit(n_splits=1, test_size=0.20, random_state=42)
+        train_idx, val_idx = next(gss.split(X, y, groups=video_ids))
+        X_train, X_val = X[train_idx], X[val_idx]
+        y_train, y_val = y[train_idx], y[val_idx]
+        print(f"Grouped Split (by video): {len(X_train)} train windows ({len(np.unique(video_ids[train_idx]))} videos) | {len(X_val)} val windows ({len(np.unique(video_ids[val_idx]))} videos)", flush=True)
+    else:
+        X_train, X_val, y_train, y_val = train_test_split(
+            X, y, test_size=0.20, random_state=42, stratify=y
+        )
+        print(f"Stratified Split: {len(X_train)} train samples | {len(X_val)} val samples", flush=True)
 
     # Build Pipeline identical to production architecture
     pipeline = Pipeline([

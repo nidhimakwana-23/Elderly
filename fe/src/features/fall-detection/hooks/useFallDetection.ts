@@ -57,6 +57,10 @@ export function useFallDetection({
     updateState('idle');
   }, [updateState]);
 
+  const resetBuffer = useCallback(() => {
+    bufferRef.current.reset();
+  }, []);
+
   /**
    * Ingest a serialized pose frame from the live video pipeline.
    */
@@ -129,6 +133,7 @@ export function useFallDetection({
     engine: engineRef.current,
     startMonitoring,
     stopMonitoring,
+    resetBuffer,
     ingestPoseFrame,
     setMonitoringState: updateState,
   };

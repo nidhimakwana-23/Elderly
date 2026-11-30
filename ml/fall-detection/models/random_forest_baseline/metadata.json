@@ -30,7 +30,7 @@
     "normal": 0,
     "fall": 1
   },
-  "optimal_threshold": 0.48,
+  "optimal_threshold": 0.57,
   "preprocessing_config": {
     "target_cadence_hz": 20.0,
     "max_gap_interpolation_ms": 350,
@@ -48,9 +48,9 @@
     "ambiguous_margin_ms": 200
   },
   "validation_metrics": {
-    "roc_auc": 0.9975,
-    "best_f1": 0.9618,
-    "threshold": 0.48,
-    "val_samples": 1063
+    "roc_auc": 0.9639,
+    "best_f1": 0.8579,
+    "threshold": 0.57,
+    "val_samples": 1064
   }
 }

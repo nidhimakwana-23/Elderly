@@ -90,6 +90,9 @@ export interface InferenceStats {
   lastLatencyMs: number;
   totalInferences: number;
   lastScore: number;
+  peakScore?: number;
+  lastLabel?: 'fall' | 'normal' | null;
+  lastError?: string | null;
   isModelReady: boolean;
   modelVersion: string;
 }

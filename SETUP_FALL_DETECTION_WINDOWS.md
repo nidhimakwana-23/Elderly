@@ -65,19 +65,34 @@ pip install -r requirements.txt
 pip install -e .
 ```
 
-### 3.4 Verify ML Tests & Model Artifact
+### 3.4 Generate Data, Train Baseline Model & Verify Tests
 
-Verify that the versioned model bundle (`models/random_forest_baseline`) and endpoints pass:
+> [!NOTE]
+> Trained model binaries (`models/*.joblib`) are excluded from git. On a fresh setup or clone, generate the training corpus and fit the baseline model:
 
 ```powershell
+# 1. Generate synthetic kinematics dataset
+python scripts/generate_synthetic_corpus.py
+
+# 2. Preprocess, window, and split dataset
+python scripts/prepare_dataset.py --config configs/baseline.yaml
+
+# 3. Train random forest baseline classifier and save bundle
+python scripts/train.py --config configs/baseline.yaml
+
+# 4. Verify all ML tests pass
 pytest tests
 ```
-*Expected: 36 passed.*
+*(Expected: 36 passed. If `pytest` or `python` conflicts with global pyenv shims, use `.\.venv\Scripts\pytest tests`)*
 
 ### 3.5 Start the Python Inference Service
 
 ```powershell
-uvicorn service.app:app --host 0.0.0.0 --port 8000 --reload
+# If virtual environment is activated:
+python -m uvicorn service.app:app --host 0.0.0.0 --port 8000 --reload
+
+# Or directly using the virtual environment binary (recommended on Windows to prevent pyenv/PATH conflicts):
+.\.venv\Scripts\uvicorn.exe service.app:app --host 0.0.0.0 --port 8000 --reload
 ```
 
 > **Health Check:** Open `http://localhost:8000/health` in your browser.  
@@ -199,6 +214,9 @@ npm run dev
 | Issue | Cause | Solution |
 |---|---|---|
 | `PSSecurityException: ... cannot be loaded because running scripts is disabled` | PowerShell script policy | Run `Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser` in PowerShell. |
+| `No global/local python version has been set yet` / pyenv errors | `pyenv-win` shims intercepting `python` or `uvicorn` | Run commands using the virtual environment path directly: `.\.venv\Scripts\uvicorn.exe ...` or `.\.venv\Scripts\python.exe ...`. Alternatively, set `pyenv local 3.12.x`. |
+| `The term 'uvicorn' is not recognized` | Virtual environment not active or not in PATH | Use `.\.venv\Scripts\uvicorn.exe service.app:app --host 0.0.0.0 --port 8000 --reload` or `python -m uvicorn ...` after activating `.venv`. |
+| `FileNotFoundError: Model artifact not found at models\random_forest_baseline` | Model binary not yet trained | Run Step 3.4: `python scripts/generate_synthetic_corpus.py`, `python scripts/prepare_dataset.py --config configs/baseline.yaml`, and `python scripts/train.py --config configs/baseline.yaml`. |
 | `Client error 413: request entity too large` | Express payload limit | Already resolved in code (`express.json({ limit: '10mb' })`). Ensure backend is restarted. |
 | `Inference service unreachable` in frontend status | Python service not running | Check Terminal 1. Ensure `uvicorn service.app:app` is running on port 8000. |
 | Camera doesn't turn on | Windows Privacy Settings | Go to Windows **Settings → Privacy & Security → Camera**, and enable **"Let desktop apps access your camera"**. |

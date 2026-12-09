@@ -290,6 +290,7 @@ export class ChatbotService {
     if (logs.length > 0) {
       const taken = logs.filter((l) => l.status === 'Taken');
       const pending = logs.filter((l) => l.status === 'Pending');
+      const notTaken = logs.filter((l) => l.status === 'Not Taken');
       const missed = logs.filter((l) => l.status === 'Missed');
       const skipped = logs.filter((l) => l.status === 'Skipped');
 
@@ -306,6 +307,7 @@ export class ChatbotService {
         const counts: string[] = [];
         if (taken.length > 0) counts.push(`${taken.length} taken`);
         if (pending.length > 0) counts.push(`${pending.length} pending`);
+        if (notTaken.length > 0) counts.push(`${notTaken.length} not taken`);
         if (missed.length > 0) counts.push(`${missed.length} missed`);
         if (skipped.length > 0) counts.push(`${skipped.length} skipped`);
         lines.push(
@@ -325,6 +327,12 @@ export class ChatbotService {
           .map((l) => `${l.medicineName}${l.dosage ? ` (${l.dosage})` : ''}${l.scheduledTime ? ` (scheduled ${l.scheduledTime})` : ''}`)
           .join(', ');
         lines.push(`  ⏳ Pending: ${details}`);
+      }
+      if (notTaken.length > 0) {
+        const details = notTaken
+          .map((l) => `${l.medicineName}${l.dosage ? ` (${l.dosage})` : ''}`)
+          .join(', ');
+        lines.push(`  ✗ Not Taken: ${details}`);
       }
       if (missed.length > 0) {
         const details = missed

@@ -32,10 +32,6 @@ manifests/dataset_manifest.json
 manifests/split_manifest.json
 !manifests/dataset_manifest.example.json
 
-# Models and generated artifacts (ignore binaries)
-models/*
-!models/README.md
-!models/.gitkeep
 
 # Evaluation and run reports
 reports/*

@@ -10,39 +10,52 @@ import { MedicineSchema, type Medicine, type CreateMedicineDto } from '../types/
 interface Props {
   isOpen: boolean;
   onClose: () => void;
-  onSave: (data: CreateMedicineDto) => void;
+  onSave: (data: CreateMedicineDto) => Promise<void> | void;
   initialData?: Medicine | null;
+  isSaving?: boolean;
 }
 
 const MEDICINE_TYPES = ['Tablet', 'Capsule', 'Syrup', 'Injection', 'Drops', 'Cream', 'Other'] as const;
 const FREQUENCIES = ['Once Daily', 'Twice Daily', 'Three Times Daily', 'Four Times Daily', 'Every 6 Hours', 'Weekly', 'Custom'] as const;
 const TIMINGS = ['Before Breakfast', 'After Breakfast', 'Before Lunch', 'After Lunch', 'Before Dinner', 'After Dinner', 'Before Sleep'];
 
-export function MedicineFormModal({ isOpen, onClose, onSave, initialData }: Props) {
+function getDefaultValues(initialData?: Medicine | null): Partial<Medicine> {
+  if (initialData) {
+    return {
+      ...initialData,
+      end_date: initialData.end_date ?? '',
+      strength: initialData.strength ?? '',
+      notes: initialData.notes ?? '',
+      timing: initialData.timing ?? [],
+      reminder_times: initialData.reminder_times ?? [],
+    };
+  }
+  return {
+    medicine_name: '',
+    dosage: '',
+    strength: '',
+    medicine_type: 'Tablet',
+    frequency: 'Once Daily',
+    timing: [],
+    start_date: format(new Date(), 'yyyy-MM-dd'),
+    end_date: '',
+    reminder_enabled: false,
+    reminder_times: [],
+    status: 'Active',
+    quantity: 1,
+    notes: '',
+  };
+}
+
+export function MedicineFormModal({ isOpen, onClose, onSave, initialData, isSaving = false }: Props) {
   const { register, control, handleSubmit, watch, formState: { errors }, reset, setValue } = useForm<Medicine>({
     resolver: zodResolver(MedicineSchema) as any,
-    defaultValues: initialData || {
-      medicine_type: 'Tablet',
-      frequency: 'Once Daily',
-      timing: [],
-      reminder_enabled: false,
-      reminder_times: [],
-      status: 'Active',
-      quantity: 1,
-    }
+    defaultValues: getDefaultValues(initialData) as Medicine,
   });
 
   React.useEffect(() => {
     if (isOpen) {
-      reset(initialData || {
-        medicine_type: 'Tablet',
-        frequency: 'Once Daily',
-        timing: [],
-        reminder_enabled: false,
-        reminder_times: [],
-        status: 'Active',
-        quantity: 1,
-      });
+      reset(getDefaultValues(initialData) as Medicine);
     }
   }, [isOpen, initialData, reset]);
 
@@ -71,7 +84,19 @@ export function MedicineFormModal({ isOpen, onClose, onSave, initialData }: Prop
           </button>
         </div>
 
-        <form onSubmit={handleSubmit((data) => onSave(data as unknown as CreateMedicineDto))} className="p-6 space-y-6">
+        <form
+          onSubmit={handleSubmit((data) => {
+            const cleaned: Record<string, unknown> = { ...data };
+            if (!cleaned.end_date) delete cleaned.end_date;
+            if (!cleaned.strength) delete cleaned.strength;
+            if (!cleaned.notes) delete cleaned.notes;
+            if (cleaned.quantity === undefined || Number.isNaN(cleaned.quantity)) {
+              delete cleaned.quantity;
+            }
+            return onSave(cleaned as unknown as CreateMedicineDto);
+          })}
+          className="p-6 space-y-6"
+        >
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <div className="space-y-1">
               <label className="text-sm font-medium text-slate-700">Medicine Name *</label>
@@ -106,7 +131,8 @@ export function MedicineFormModal({ isOpen, onClose, onSave, initialData }: Prop
 
             <div className="space-y-1">
               <label className="text-sm font-medium text-slate-700">Quantity / Refills</label>
-              <input type="number" {...register('quantity', { valueAsNumber: true })} className="input-field" />
+              <input type="number" min={0} {...register('quantity', { valueAsNumber: true })} className="input-field" />
+              {errors.quantity && <p className="text-red-500 text-xs">{errors.quantity.message}</p>}
             </div>
 
             <div className="space-y-1">
@@ -230,16 +256,17 @@ export function MedicineFormModal({ isOpen, onClose, onSave, initialData }: Prop
 
           {reminderEnabled && (
             <div className="space-y-1 p-4 border border-primary-100 bg-primary-50 rounded-xl">
-              <label className="text-sm font-medium text-primary-800">Reminder Times</label>
+              <label className="text-sm font-medium text-primary-800">Reminder Times *</label>
               <input
                 type="text"
+                key={initialData?.id ?? 'new-reminder-times'}
                 placeholder="e.g. 08:00 AM, 08:00 PM (comma separated)"
                 className="input-field"
                 onChange={(e) => {
                   const times = e.target.value.split(',').map(s => s.trim()).filter(Boolean);
-                  setValue('reminder_times', times);
+                  setValue('reminder_times', times, { shouldValidate: true });
                 }}
-                defaultValue={initialData?.reminder_times?.join(', ')}
+                defaultValue={initialData?.reminder_times?.join(', ') ?? ''}
               />
               {errors.reminder_times && <p className="text-red-500 text-xs">{errors.reminder_times.message}</p>}
             </div>
@@ -251,11 +278,11 @@ export function MedicineFormModal({ isOpen, onClose, onSave, initialData }: Prop
           </div>
 
           <div className="flex items-center justify-end space-x-3 pt-6 border-t border-surface-100">
-            <button type="button" onClick={onClose} className="btn-secondary">
+            <button type="button" onClick={onClose} disabled={isSaving} className="btn-secondary">
               Cancel
             </button>
-            <button type="submit" className="btn-primary">
-              Save Medicine
+            <button type="submit" disabled={isSaving} className="btn-primary disabled:opacity-60">
+              {isSaving ? 'Saving...' : 'Save Medicine'}
             </button>
           </div>
         </form>

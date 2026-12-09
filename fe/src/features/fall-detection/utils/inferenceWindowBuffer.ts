@@ -33,6 +33,17 @@ export class InferenceWindowBuffer {
    */
   public pushFrame(frame: PoseFrame): void {
     if (!frame || !Array.isArray(frame.landmarks)) return;
+    // Reject frames where no body pose was detected or landmark quality is zero
+    if (frame.quality && !frame.quality.poseDetected) return;
+
+    // If gap between consecutive detections exceeds 1000ms, user stepped out or camera restarted.
+    // Reset buffer so we don't compute artificial velocity across the gap.
+    if (this.frames.length > 0) {
+      const prevTimestamp = this.frames[this.frames.length - 1].timestampMs;
+      if (frame.timestampMs - prevTimestamp > 1000) {
+        this.frames = [];
+      }
+    }
 
     this.frames.push(frame);
 
@@ -93,6 +104,79 @@ export class InferenceWindowBuffer {
 
     // Return a shallow copy of frames array
     return [...windowFrames];
+  }
+
+  /**
+   * Flush buffered frames for uploaded video files when playback ends or finishes a pass.
+   * For short or lower-FPS clips (8..24 frames or 600ms..2499ms), linearly interpolates
+   * landmarks across the captured timeline to meet the 25-frame inference minimum.
+   */
+  public flushVideoWindow(minFramesForFlush: number = 8, targetFrames: number = 26): PoseFrame[] | null {
+    if (this.frames.length < minFramesForFlush) {
+      return null;
+    }
+
+    const latestFrame = this.frames[this.frames.length - 1];
+    const windowStartMs = latestFrame.timestampMs - this.windowDurationMs;
+    const windowFrames = this.frames.filter((f) => f.timestampMs >= windowStartMs);
+
+    if (windowFrames.length >= this.minFramesPerWindow && this.durationMs >= this.windowDurationMs) {
+      this.lastExtractedMs = latestFrame.timestampMs;
+      return [...windowFrames];
+    }
+
+    const source = windowFrames.length >= minFramesForFlush ? windowFrames : this.frames;
+    const startTs = source[0].timestampMs;
+    const endTs = source[source.length - 1].timestampMs;
+    const spanMs = endTs - startTs;
+    if (spanMs < 600) {
+      return null;
+    }
+
+    if (source.length >= this.minFramesPerWindow) {
+      this.lastExtractedMs = endTs;
+      return [...source];
+    }
+
+    // Resample / interpolate to targetFrames across [startTs, endTs]
+    const outCount = Math.max(targetFrames, this.minFramesPerWindow);
+    const resampled: PoseFrame[] = [];
+    for (let i = 0; i < outCount; i++) {
+      const ratio = outCount === 1 ? 0 : i / (outCount - 1);
+      const tMs = Math.round(startTs + ratio * spanMs);
+      const exactPos = ratio * (source.length - 1);
+      const idx0 = Math.floor(exactPos);
+      const idx1 = Math.min(source.length - 1, idx0 + 1);
+      const alpha = exactPos - idx0;
+
+      const f0 = source[idx0];
+      const f1 = source[idx1];
+      const landmarks = f0.landmarks.map((lm0, k) => {
+        const lm1 = f1.landmarks[k] ?? lm0;
+        return {
+          x: lm0.x + (lm1.x - lm0.x) * alpha,
+          y: lm0.y + (lm1.y - lm0.y) * alpha,
+          z:
+            lm0.z !== undefined && lm1.z !== undefined
+              ? lm0.z + (lm1.z - lm0.z) * alpha
+              : lm0.z,
+          visibility:
+            lm0.visibility !== undefined && lm1.visibility !== undefined
+              ? lm0.visibility + (lm1.visibility - lm0.visibility) * alpha
+              : lm0.visibility,
+        };
+      });
+
+      resampled.push({
+        timestampMs: tMs,
+        frameIndex: i,
+        landmarks,
+        quality: alpha < 0.5 ? f0.quality : f1.quality,
+      });
+    }
+
+    this.lastExtractedMs = endTs;
+    return resampled;
   }
 
   /**

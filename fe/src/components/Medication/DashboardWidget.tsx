@@ -9,6 +9,7 @@ interface DashboardWidgetProps {
 export const DashboardWidget: React.FC<DashboardWidgetProps> = ({ logs }) => {
   const total = logs.length;
   const taken = logs.filter(log => log.status === 'Taken').length;
+  const notTaken = logs.filter(log => log.status === 'Not Taken').length;
   const missed = logs.filter(log => log.status === 'Missed').length;
   const upcoming = logs.filter(log => log.status === 'Pending').length;
   const percentage = total === 0 ? 0 : Math.round((taken / total) * 100);
@@ -40,9 +41,10 @@ export const DashboardWidget: React.FC<DashboardWidgetProps> = ({ logs }) => {
         </div>
       </div>
 
-      {missed > 0 && (
+      {(missed > 0 || notTaken > 0) && (
         <div className="bg-red-50 text-red-700 text-sm p-3 rounded-lg flex items-center justify-center font-medium">
-          Warning: You have {missed} missed medication{missed > 1 ? 's' : ''} today.
+          {notTaken > 0 && `${notTaken} medicine${notTaken > 1 ? 's' : ''} marked as Not Taken. `}
+          {missed > 0 && `Warning: You have ${missed} missed medication${missed > 1 ? 's' : ''} today.`}
         </div>
       )}
     </div>

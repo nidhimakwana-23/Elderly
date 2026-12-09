@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Pill, Search, Plus, Calendar, Clock, Edit2, Trash2, BellRing } from 'lucide-react';
+import { toast } from 'sonner';
 import { MedicineFormModal } from './MedicineFormModal';
 import type { Medicine, CreateMedicineDto } from '../types/medicine';
 import { format } from 'date-fns';
@@ -27,19 +28,32 @@ export function MedicineManagement() {
 
   // ── Handlers ────────────────────────────────────────────────────────────────
   const handleSave = async (data: CreateMedicineDto) => {
-    const payload = { ...data, patient_id: activeMemberId };
-    if (editingMedicine?.id) {
-      await updateMutation.mutateAsync({ id: editingMedicine.id, data: payload });
-    } else {
-      await createMutation.mutateAsync(payload);
+    try {
+      const payload = { ...data, patient_id: activeMemberId || undefined };
+      if (editingMedicine?.id) {
+        await updateMutation.mutateAsync({ id: editingMedicine.id, data: payload });
+        toast.success('Medicine updated successfully.');
+      } else {
+        await createMutation.mutateAsync(payload);
+        toast.success('Medicine added successfully.');
+      }
+      setIsModalOpen(false);
+      setEditingMedicine(null);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to save medicine.';
+      toast.error(message);
     }
-    setIsModalOpen(false);
-    setEditingMedicine(null);
   };
 
   const handleDelete = async (id: string) => {
     if (!window.confirm('Are you sure you want to remove this medicine?')) return;
-    await deleteMutation.mutateAsync(id);
+    try {
+      await deleteMutation.mutateAsync(id);
+      toast.success('Medicine removed.');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to remove medicine.';
+      toast.error(message);
+    }
   };
 
   const filteredMedicines = medicines
@@ -208,6 +222,7 @@ export function MedicineManagement() {
         onClose={() => setIsModalOpen(false)}
         onSave={handleSave}
         initialData={editingMedicine}
+        isSaving={isMutating}
       />
     </div>
   );

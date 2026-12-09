@@ -28,10 +28,38 @@ export function useFallConfirmation({
   const audioCtxRef = useRef<AudioContext | null>(null);
   const soundIntervalRef = useRef<number | null>(null);
 
-  // Sound generator using Web Audio API
-  const playAlertChime = useCallback(() => {
+  // Unlock Web Audio API on a user gesture so async fall detection alerts are not blocked by autoplay policy
+  const unlockAudio = useCallback(() => {
     try {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+
+      if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
+        audioCtxRef.current = new AudioCtx();
+      }
+      const ctx = audioCtxRef.current;
+      if (ctx.state === 'suspended') {
+        void ctx.resume();
+      }
+      // Play silent 1-sample buffer to unlock audio output in Chrome/Edge/Safari
+      const buffer = ctx.createBuffer(1, 1, 22050);
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(ctx.destination);
+      source.start(0);
+    } catch {
+      // Ignore if AudioContext cannot be created yet
+    }
+  }, []);
+
+  // Sound generator using Web Audio API
+  const playAlertChime = useCallback(async () => {
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return;
 
       if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
@@ -40,7 +68,7 @@ export function useFallConfirmation({
 
       const ctx = audioCtxRef.current;
       if (ctx.state === 'suspended') {
-        ctx.resume();
+        await ctx.resume();
       }
 
       const osc = ctx.createOscillator();
@@ -48,16 +76,16 @@ export function useFallConfirmation({
 
       osc.type = 'sine';
       osc.frequency.setValueAtTime(750, ctx.currentTime);
-      osc.frequency.exponentialRampToValueAtTime(450, ctx.currentTime + 0.3);
+      osc.frequency.exponentialRampToValueAtTime(450, ctx.currentTime + 0.35);
 
-      gain.gain.setValueAtTime(0.3, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.3);
+      gain.gain.setValueAtTime(0.35, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.35);
 
       osc.connect(gain);
       gain.connect(ctx.destination);
 
       osc.start();
-      osc.stop(ctx.currentTime + 0.3);
+      osc.stop(ctx.currentTime + 0.35);
     } catch {
       // Audio autoplay policy may block without user gesture; silently ignore
     }
@@ -68,21 +96,29 @@ export function useFallConfirmation({
       clearInterval(soundIntervalRef.current);
       soundIntervalRef.current = null;
     }
-    if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
-      audioCtxRef.current.close().catch(() => {});
-      audioCtxRef.current = null;
+    // Note: Keep unlocked AudioContext alive or suspend it instead of closing permanently
+    if (audioCtxRef.current && audioCtxRef.current.state === 'running') {
+      audioCtxRef.current.suspend().catch(() => {});
     }
   }, []);
 
   const triggerConfirmation = useCallback(
     async (fallScore: number, windowInfo: { start_ms: number | null; end_ms: number | null }) => {
+      // Clear any previous chime interval before starting a new one
+      if (soundIntervalRef.current !== null) {
+        clearInterval(soundIntervalRef.current);
+        soundIntervalRef.current = null;
+      }
+
       setActiveFallScore(fallScore);
       setSecondsRemaining(countdownDurationSeconds);
       setIsOpen(true);
 
       // Start periodic alert chime (every 1.5 seconds)
-      playAlertChime();
-      soundIntervalRef.current = window.setInterval(playAlertChime, 1500);
+      void playAlertChime();
+      soundIntervalRef.current = window.setInterval(() => {
+        void playAlertChime();
+      }, 1500);
 
       // Pre-create the fall event in backend with awaiting_response status
       try {
@@ -190,6 +226,7 @@ export function useFallConfirmation({
     activeFallScore,
     activeEvent,
     isSubmitting,
+    unlockAudio,
     triggerConfirmation,
     handleImOkay,
     handleNeedHelp,

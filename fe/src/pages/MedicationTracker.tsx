@@ -1,14 +1,16 @@
 import React, { useState } from 'react';
-import { format } from 'date-fns';
+import { format, isToday } from 'date-fns';
 import { CalendarView } from '../components/Medication/CalendarView';
 import { DailyProgress } from '../components/Medication/DailyProgress';
 import { DashboardWidget } from '../components/Medication/DashboardWidget';
 import { MedicineCard } from '../components/Medication/MedicineCard';
 import { MonthlyReport } from '../components/Medication/MonthlyReport';
+import { VoiceMedicineAssistant } from '../components/Medication/VoiceMedicineAssistant';
 import { Bell } from 'lucide-react';
 import { useFamilyMember } from '../context/FamilyMemberContext';
 import { useGetMedicineLogs } from '../hooks/medicine-logs/useGetMedicineLogs';
 import { useUpdateLogStatus } from '../hooks/medicine-logs/useUpdateLogStatus';
+import type { MedicineStatus } from '../types/medication';
 
 const periods = ['Morning', 'Afternoon', 'Evening', 'Night'] as const;
 
@@ -26,7 +28,7 @@ export const MedicationTracker: React.FC = () => {
   // ── Handlers ──────────────────────────────────────────────────────────────
   const handleUpdateStatus = async (
     id: string,
-    status: 'Taken' | 'Skipped',
+    status: MedicineStatus,
     skippedReason?: string,
   ) => {
     const takenTime =
@@ -40,12 +42,22 @@ export const MedicationTracker: React.FC = () => {
 
     await updateStatusMutation.mutateAsync({
       logId: id,
-      payload: { status, skippedReason, takenTime },
+      payload: { status, skippedReason, takenTime, inputMethod: 'MANUAL' },
     });
+  };
+
+  const handleVoiceUpdated = () => {
+    if (!isToday(selectedDate)) {
+      setSelectedDate(new Date());
+    }
   };
 
   const getLogsForPeriod = (period: string) =>
     logs.filter((log) => log.period === period);
+
+  const otherLogs = logs.filter(
+    (log) => !log.period || !(periods as readonly string[]).includes(log.period),
+  );
 
   return (
     <div className="min-h-screen bg-gray-50 text-gray-900 pb-12">
@@ -71,6 +83,13 @@ export const MedicationTracker: React.FC = () => {
       <main className="max-w-5xl mx-auto px-4 py-8">
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
           <div className="lg:col-span-2">
+            <VoiceMedicineAssistant
+              elderlyId={elderlyId}
+              activeMemberName={activeMemberName}
+              isSelf={isSelf}
+              onVoiceUpdated={handleVoiceUpdated}
+            />
+
             <CalendarView selectedDate={selectedDate} onChangeDate={setSelectedDate} />
 
             <div className="mb-6 flex justify-between items-center">
@@ -105,6 +124,23 @@ export const MedicationTracker: React.FC = () => {
                     </div>
                   );
                 })}
+
+                {otherLogs.length > 0 && (
+                  <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100">
+                    <h3 className="text-lg font-bold mb-4 text-indigo-900 border-b pb-2">
+                      Scheduled Medicines
+                    </h3>
+                    <div className="space-y-4">
+                      {otherLogs.map((log) => (
+                        <MedicineCard
+                          key={log.id}
+                          log={log}
+                          onUpdateStatus={handleUpdateStatus}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {logs.length === 0 && (
                   <div className="bg-white p-12 rounded-xl border text-center text-gray-500 shadow-sm">

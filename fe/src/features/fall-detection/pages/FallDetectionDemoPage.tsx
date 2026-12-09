@@ -12,7 +12,6 @@ import { useFallDetection } from '../hooks/useFallDetection';
 import { useFallConfirmation } from '../hooks/useFallConfirmation';
 import { clearCanvas, drawPose } from '../utils/poseDrawing';
 import { serializePoseResult } from '../utils/poseSerializer';
-import { EXPECTED_LANDMARK_COUNT, type PoseFrame } from '../types/pose-sequence.types';
 import type { PosePresenceStatus, PoseStats } from '../types/pose.types';
 import { History } from 'lucide-react';
 
@@ -23,6 +22,7 @@ interface FallDetectionDemoPageProps {
 export const FallDetectionDemoPage: React.FC<FallDetectionDemoPageProps> = ({
   onNavigateToHistory,
 }) => {
+  const [inputMode, setInputMode] = useState<'camera' | 'video'>('camera');
   const [isMirrored, setIsMirrored] = useState<boolean>(true);
   const [poseStatus, setPoseStatus] = useState<PosePresenceStatus>('idle');
   const [stats, setStats] = useState<PoseStats>({
@@ -35,12 +35,28 @@ export const FallDetectionDemoPage: React.FC<FallDetectionDemoPageProps> = ({
     height: number;
   } | null>(null);
 
+  // Video file mode state
+  const [videoFile, setVideoFile] = useState<File | null>(null);
+  const [videoSrc, setVideoSrc] = useState<string | null>(null);
+  const [isVideoPlaying, setIsVideoPlaying] = useState<boolean>(false);
+  const [isLooping, setIsLooping] = useState<boolean>(true);
+  const [videoCurrentTime, setVideoCurrentTime] = useState<number>(0);
+  const [videoDuration, setVideoDuration] = useState<number>(0);
+  const [videoError, setVideoError] = useState<string | null>(null);
+
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const isLoopActiveRef = useRef<boolean>(false);
   const animationFrameIdRef = useRef<number | null>(null);
   const isProcessingRef = useRef<boolean>(false);
   const lastTimestampMsRef = useRef<number>(0);
   const liveFrameIndexRef = useRef<number>(0);
+  const inputModeRef = useRef<'camera' | 'video'>(inputMode);
+  inputModeRef.current = inputMode;
+  const videoSrcRef = useRef<string | null>(null);
+  videoSrcRef.current = videoSrc;
+  const lastVideoElementTimeRef = useRef<number>(-1);
+  const videoLoopOffsetMsRef = useRef<number>(0);
+  const lastVideoPoseTimestampMsRef = useRef<number>(0);
 
   // Throttled stats tracking
   const frameCountRef = useRef<number>(0);
@@ -73,12 +89,31 @@ export const FallDetectionDemoPage: React.FC<FallDetectionDemoPageProps> = ({
     ingestInferenceResult,
   } = usePoseSequenceCapture();
 
+  // Real-time ML Fall Detection hook
+  const {
+    monitoringState,
+    stats: inferenceStats,
+    engine,
+    startMonitoring,
+    stopMonitoring,
+    resetBuffer,
+    ingestPoseFrame,
+    flushFinalVideoWindow,
+    setMonitoringState,
+  } = useFallDetection({
+    inputMode,
+    onPotentialFallDetected: (score, windowInfo) => {
+      triggerConfirmation(score, windowInfo);
+    },
+  });
+
   // Confirmation hook
   const {
     isOpen: isConfirmOpen,
     secondsRemaining,
     activeFallScore,
     isSubmitting: isConfirmSubmitting,
+    unlockAudio,
     triggerConfirmation,
     handleImOkay,
     handleNeedHelp,
@@ -90,21 +125,6 @@ export const FallDetectionDemoPage: React.FC<FallDetectionDemoPageProps> = ({
     onCancelled: () => {
       engine.enterCooldown();
       setMonitoringState('cooldown');
-    },
-  });
-
-  // Real-time ML Fall Detection hook
-  const {
-    monitoringState,
-    stats: inferenceStats,
-    engine,
-    startMonitoring,
-    stopMonitoring,
-    ingestPoseFrame,
-    setMonitoringState,
-  } = useFallDetection({
-    onPotentialFallDetected: (score, windowInfo) => {
-      triggerConfirmation(score, windowInfo);
     },
   });
 
@@ -146,12 +166,29 @@ export const FallDetectionDemoPage: React.FC<FallDetectionDemoPageProps> = ({
       return;
     }
 
+    // In video mode, do not run repeated inference when playback is paused or ended
+    if (inputModeRef.current === 'video' && (video.paused || video.ended)) {
+      animationFrameIdRef.current = requestAnimationFrame(runInferenceLoop);
+      return;
+    }
+
     // Video must have valid frame data and non-zero dimensions
     if (
       video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
       video.videoWidth > 0 &&
       video.videoHeight > 0
     ) {
+      // In video mode, avoid processing the exact same video frame twice if video hasn't advanced
+      if (
+        inputModeRef.current === 'video' &&
+        Math.abs(video.currentTime - lastVideoElementTimeRef.current) < 0.001
+      ) {
+        if (isLoopActiveRef.current) {
+          animationFrameIdRef.current = requestAnimationFrame(runInferenceLoop);
+        }
+        return;
+      }
+
       // Sync canvas dimensions
       if (
         canvas.width !== video.videoWidth ||
@@ -171,40 +208,42 @@ export const FallDetectionDemoPage: React.FC<FallDetectionDemoPageProps> = ({
 
         const startTime = performance.now();
 
-        // Monotonically increasing timestamp requirement from MediaPipe
-        let timestampMs = performance.now();
-        if (timestampMs <= lastTimestampMsRef.current) {
-          timestampMs = lastTimestampMsRef.current + 1;
+        // Monotonically increasing timestamp requirement from MediaPipe detectForVideo
+        let mpTimestampMs = performance.now();
+        if (mpTimestampMs <= lastTimestampMsRef.current) {
+          mpTimestampMs = lastTimestampMsRef.current + 1;
         }
-        lastTimestampMsRef.current = timestampMs;
+        lastTimestampMsRef.current = mpTimestampMs;
+
+        // For PoseFrame kinematics, use actual video timeline in video mode so slow CPU decoding
+        // doesn't distort velocities or starve the 2.5s window buffer.
+        let poseTimestampMs = mpTimestampMs;
+        if (inputModeRef.current === 'video') {
+          lastVideoElementTimeRef.current = video.currentTime;
+          const candidateVideoTs = videoLoopOffsetMsRef.current + Math.round(video.currentTime * 1000);
+          poseTimestampMs =
+            candidateVideoTs <= lastVideoPoseTimestampMsRef.current
+              ? lastVideoPoseTimestampMsRef.current + 1
+              : candidateVideoTs;
+          lastVideoPoseTimestampMsRef.current = poseTimestampMs;
+        }
 
         try {
-          const result = landmarker.detectForVideo(video, timestampMs);
+          const result = landmarker.detectForVideo(video, mpTimestampMs);
           const endTime = performance.now();
           lastInferenceDurationRef.current = endTime - startTime;
 
           // Milestone B: Ingest result into manual sequence capture buffer
-          ingestRef.current(result, timestampMs);
+          ingestRef.current(result, poseTimestampMs);
 
           // Milestone D: Ingest into continuous real-time fall detection pipeline
           const frameIndex = liveFrameIndexRef.current++;
-          const serialized = serializePoseResult(result, timestampMs, frameIndex);
-          const livePoseFrame: PoseFrame = serialized || {
-            timestampMs: Math.round(timestampMs),
-            frameIndex,
-            landmarks: Array.from({ length: EXPECTED_LANDMARK_COUNT }, () => ({
-              x: 0,
-              y: 0,
-              z: 0,
-              visibility: 0,
-            })),
-            quality: {
-              poseDetected: false,
-              validLandmarkCount: 0,
-              expectedLandmarkCount: EXPECTED_LANDMARK_COUNT,
-            },
-          };
-          ingestPoseFrameRef.current(livePoseFrame);
+          const serialized = serializePoseResult(result, poseTimestampMs, frameIndex);
+          // Only ingest valid detected poses — NEVER push empty 0-coordinate dummy frames
+          // which cause artificial downward velocity spikes and false fall alerts!
+          if (serialized && serialized.quality.poseDetected && serialized.quality.validLandmarkCount >= 11) {
+            ingestPoseFrameRef.current(serialized);
+          }
 
           const ctx = canvas.getContext('2d');
           if (ctx) {
@@ -246,8 +285,9 @@ export const FallDetectionDemoPage: React.FC<FallDetectionDemoPageProps> = ({
     }
   }, [videoRef, landmarkerRef]);
 
-  // Master Start handler
-  const handleStart = useCallback(async () => {
+  // Master Start handler for Camera mode
+  const handleStartCamera = useCallback(async () => {
+    unlockAudio();
     setPoseStatus('requesting-camera');
 
     // 1. Request camera
@@ -285,10 +325,10 @@ export const FallDetectionDemoPage: React.FC<FallDetectionDemoPageProps> = ({
       cancelAnimationFrame(animationFrameIdRef.current);
     }
     animationFrameIdRef.current = requestAnimationFrame(runInferenceLoop);
-  }, [startCamera, initModel, startMonitoring, videoRef, runInferenceLoop]);
+  }, [startCamera, initModel, startMonitoring, videoRef, runInferenceLoop, unlockAudio]);
 
-  // Master Stop handler: stops camera, sequence capture, and fall monitoring
-  const handleStop = useCallback(() => {
+  // Master Stop handler for Camera mode
+  const handleStopCamera = useCallback(() => {
     stopLoop();
     stopCamera();
     stopCapture();
@@ -302,26 +342,262 @@ export const FallDetectionDemoPage: React.FC<FallDetectionDemoPageProps> = ({
     setVideoResolution(null);
   }, [stopLoop, stopCamera, stopCapture, stopMonitoring]);
 
-  // Retry handler
-  const handleRetry = useCallback(async () => {
-    handleStop();
-    await handleStart();
-  }, [handleStop, handleStart]);
+  // Retry handler for Camera
+  const handleRetryCamera = useCallback(async () => {
+    handleStopCamera();
+    await handleStartCamera();
+  }, [handleStopCamera, handleStartCamera]);
+
+  // Start / resume video playback and fall detection loop
+  const startVideoDetection = useCallback(async () => {
+    const video = videoRef.current;
+    if (!video) return;
+
+    setPoseStatus('loading-model');
+    const landmarker = await initModel();
+    if (!landmarker) {
+      setPoseStatus('error');
+      return;
+    }
+
+    startMonitoring();
+    isLoopActiveRef.current = true;
+    lastFpsTimeRef.current = performance.now();
+    frameCountRef.current = 0;
+    lastVideoElementTimeRef.current = -1;
+    setPoseStatus('looking-for-person');
+
+    try {
+      await video.play();
+      setIsVideoPlaying(true);
+    } catch (err) {
+      console.error('Failed to play video file:', err);
+      setIsVideoPlaying(false);
+      return;
+    }
+
+    if (animationFrameIdRef.current !== null) {
+      cancelAnimationFrame(animationFrameIdRef.current);
+    }
+    animationFrameIdRef.current = requestAnimationFrame(runInferenceLoop);
+  }, [videoRef, initModel, startMonitoring, runInferenceLoop]);
+
+  // Upload video file handler — auto-loads and begins fall detection immediately
+  const handleUploadVideoFile = useCallback((file: File) => {
+    unlockAudio();
+    if (videoSrcRef.current) {
+      URL.revokeObjectURL(videoSrcRef.current);
+    }
+
+    const url = URL.createObjectURL(file);
+    setVideoFile(file);
+    setVideoSrc(url);
+    setVideoError(null);
+    setIsVideoPlaying(false);
+    setVideoCurrentTime(0);
+    setIsMirrored(false); // Default to non-mirrored for external videos
+
+    stopLoop();
+    resetBuffer();
+    lastVideoElementTimeRef.current = -1;
+    videoLoopOffsetMsRef.current = 0;
+    lastVideoPoseTimestampMsRef.current = 0;
+
+    const video = videoRef.current;
+    if (video) {
+      video.srcObject = null;
+      video.src = url;
+      video.load();
+      // Auto-start playback & pose detection once video data is ready
+      const onCanPlay = () => {
+        video.removeEventListener('canplay', onCanPlay);
+        void startVideoDetection();
+      };
+      video.addEventListener('canplay', onCanPlay, { once: true });
+    }
+  }, [videoRef, stopLoop, resetBuffer, startVideoDetection, unlockAudio]);
+
+  // Play/Pause Video Detection
+  const handlePlayPauseVideo = useCallback(async () => {
+    const video = videoRef.current;
+    if (!video) return;
+
+    if (isVideoPlaying) {
+      video.pause();
+      setIsVideoPlaying(false);
+      stopLoop();
+    } else {
+      unlockAudio();
+      await startVideoDetection();
+    }
+  }, [isVideoPlaying, videoRef, stopLoop, startVideoDetection, unlockAudio]);
+
+  // Restart Video Detection
+  const handleRestartVideo = useCallback(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    videoLoopOffsetMsRef.current = lastVideoPoseTimestampMsRef.current + 1200;
+    video.currentTime = 0;
+    setVideoCurrentTime(0);
+    lastVideoElementTimeRef.current = -1;
+    resetBuffer();
+  }, [videoRef, resetBuffer]);
+
+  // Seek Video Timeline
+  const handleSeekVideo = useCallback((newTime: number) => {
+    const video = videoRef.current;
+    if (!video) return;
+    videoLoopOffsetMsRef.current = lastVideoPoseTimestampMsRef.current + 1200;
+    video.currentTime = newTime;
+    setVideoCurrentTime(newTime);
+    lastVideoElementTimeRef.current = -1;
+    resetBuffer();
+  }, [videoRef, resetBuffer]);
+
+  // Clear Video File
+  const handleClearVideo = useCallback(() => {
+    stopLoop();
+    stopMonitoring();
+    if (isVideoPlaying && videoRef.current) {
+      videoRef.current.pause();
+    }
+    if (videoSrcRef.current) {
+      URL.revokeObjectURL(videoSrcRef.current);
+    }
+    setVideoFile(null);
+    setVideoSrc(null);
+    setVideoError(null);
+    setIsVideoPlaying(false);
+    setVideoCurrentTime(0);
+    setVideoDuration(0);
+    setVideoResolution(null);
+    lastVideoElementTimeRef.current = -1;
+    videoLoopOffsetMsRef.current = 0;
+    lastVideoPoseTimestampMsRef.current = 0;
+    resetBuffer();
+    setPoseStatus('idle');
+
+    if (videoRef.current) {
+      videoRef.current.src = '';
+      videoRef.current.srcObject = null;
+    }
+  }, [stopLoop, stopMonitoring, isVideoPlaying, videoRef, resetBuffer]);
+
+  // Toggle Video Looping
+  const handleToggleLoop = useCallback(() => {
+    setIsLooping((prev) => !prev);
+  }, []);
+
+  // Switch between Live Camera and Video File modes
+  const handleSelectInputMode = useCallback((mode: 'camera' | 'video') => {
+    if (mode === inputMode) return;
+
+    // Teardown active playback/inference
+    stopLoop();
+    stopCamera();
+    stopMonitoring();
+    resetBuffer();
+
+    if (videoRef.current) {
+      videoRef.current.pause();
+      videoRef.current.srcObject = null;
+    }
+
+    setIsVideoPlaying(false);
+    setPoseStatus('idle');
+    setStats({ fps: 0, poseCount: 0, lastInferenceTimeMs: 0 });
+
+    if (mode === 'video') {
+      setIsMirrored(false);
+      if (videoSrc && videoRef.current) {
+        videoRef.current.src = videoSrc;
+        videoRef.current.load();
+      }
+    } else {
+      setIsMirrored(true);
+      if (videoRef.current) {
+        videoRef.current.src = '';
+      }
+    }
+
+    setInputMode(mode);
+  }, [inputMode, stopLoop, stopCamera, stopMonitoring, resetBuffer, videoRef, videoSrc]);
+
+  // Video element event listeners (timeupdate, loadedmetadata, ended)
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+
+    const handleTimeUpdate = () => {
+      setVideoCurrentTime(video.currentTime);
+    };
+
+    const handleLoadedMetadata = () => {
+      setVideoDuration(video.duration || 0);
+      setVideoResolution({
+        width: video.videoWidth,
+        height: video.videoHeight,
+      });
+    };
+
+    const handleEnded = async () => {
+      // Flush and evaluate any remaining frames (crucial for short 1.5s-3s fall videos)
+      await flushFinalVideoWindow();
+
+      if (isLooping) {
+        // Advance loop offset cleanly so consecutive loops don't collide on timestamps
+        videoLoopOffsetMsRef.current = lastVideoPoseTimestampMsRef.current + 1200;
+        lastVideoElementTimeRef.current = -1;
+        resetBuffer();
+        video.currentTime = 0;
+        video.play().catch(console.error);
+      } else {
+        setIsVideoPlaying(false);
+        stopLoop();
+      }
+    };
+
+    video.addEventListener('timeupdate', handleTimeUpdate);
+    video.addEventListener('loadedmetadata', handleLoadedMetadata);
+    video.addEventListener('ended', handleEnded);
+
+    return () => {
+      video.removeEventListener('timeupdate', handleTimeUpdate);
+      video.removeEventListener('loadedmetadata', handleLoadedMetadata);
+      video.removeEventListener('ended', handleEnded);
+    };
+  }, [videoRef, isLooping, resetBuffer, stopLoop, flushFinalVideoWindow]);
 
   // Toggle horizontal mirror
   const handleToggleMirror = useCallback(() => {
     setIsMirrored((prev) => !prev);
   }, []);
 
-  // Cleanup on unmount
+  // Cleanup ONLY on component unmount (never on videoSrc change!)
+  const cleanupRefs = useRef({
+    stopLoop,
+    stopCamera,
+    closeLandmarker,
+    stopMonitoring,
+  });
+  cleanupRefs.current = {
+    stopLoop,
+    stopCamera,
+    closeLandmarker,
+    stopMonitoring,
+  };
+
   useEffect(() => {
     return () => {
-      stopLoop();
-      stopCamera();
-      closeLandmarker();
-      stopMonitoring();
+      cleanupRefs.current.stopLoop();
+      cleanupRefs.current.stopCamera();
+      cleanupRefs.current.closeLandmarker();
+      cleanupRefs.current.stopMonitoring();
+      if (videoSrcRef.current) {
+        URL.revokeObjectURL(videoSrcRef.current);
+      }
     };
-  }, [stopLoop, stopCamera, closeLandmarker, stopMonitoring]);
+  }, []);
 
   return (
     <div className="max-w-7xl mx-auto px-4 py-8 space-y-6">
@@ -340,16 +616,16 @@ export const FallDetectionDemoPage: React.FC<FallDetectionDemoPageProps> = ({
         <div>
           <div className="flex items-center gap-2 mb-1">
             <span className="text-xs font-semibold uppercase tracking-wider text-indigo-700 bg-indigo-50 px-2.5 py-1 rounded-full border border-indigo-200">
-              Milestone D
+              Fall Detection Inference
             </span>
-            <span className="text-xs text-gray-500">Real-Time Inference & Confirmation Workflow</span>
+            <span className="text-xs text-gray-500">Live Camera & Video File Benchmark</span>
           </div>
           <h1 className="text-2xl font-bold text-gray-900">
             Fall Detection & Safety Monitoring
           </h1>
           <p className="text-sm text-gray-600 mt-1">
             Real-time ML fall detection evaluates rolling 2.5-second windows of body landmarks against the trained classifier.
-            Confirmed patterns trigger elderly response confirmation and immediate caregiver alerts.
+            Test directly via live webcam or upload dataset video files (.mp4, .avi, .mov).
           </p>
         </div>
 
@@ -366,13 +642,32 @@ export const FallDetectionDemoPage: React.FC<FallDetectionDemoPageProps> = ({
 
       {/* Main Interactive Stage */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left Column: Camera Preview & Canvas Overlay */}
+        {/* Left Column: Camera / Video Preview & Canvas Overlay */}
         <div className="lg:col-span-7 space-y-4">
           <CameraPreview
             videoRef={videoRef}
             cameraStatus={cameraStatus}
             cameraError={cameraError}
             isMirrored={isMirrored}
+            inputMode={inputMode}
+            isVideoLoaded={Boolean(videoFile && videoSrc)}
+            videoFileName={videoFile?.name}
+            isPlaying={isVideoPlaying}
+            isLooping={isLooping}
+            currentTime={videoCurrentTime}
+            duration={videoDuration}
+            onUploadFile={handleUploadVideoFile}
+            onPlayPause={handlePlayPauseVideo}
+            onRestart={handleRestartVideo}
+            onSeek={handleSeekVideo}
+            onToggleLoop={handleToggleLoop}
+            onClearVideo={handleClearVideo}
+            videoError={videoError}
+            onVideoError={(msg) => {
+              setVideoError(msg);
+              setIsVideoPlaying(false);
+              stopLoop();
+            }}
           >
             <PoseOverlay
               canvasRef={canvasRef}
@@ -398,17 +693,28 @@ export const FallDetectionDemoPage: React.FC<FallDetectionDemoPageProps> = ({
             isMirrored={isMirrored}
             delegateInUse={delegateInUse}
             videoResolution={videoResolution}
-            onStart={handleStart}
-            onStop={handleStop}
+            onStart={handleStartCamera}
+            onStop={handleStopCamera}
             onToggleMirror={handleToggleMirror}
-            onRetry={handleRetry}
+            onRetry={handleRetryCamera}
+            inputMode={inputMode}
+            onSelectInputMode={handleSelectInputMode}
+            isVideoLoaded={Boolean(videoFile && videoSrc)}
+            isPlaying={isVideoPlaying}
+            videoFileName={videoFile?.name}
+            onPlayPauseVideo={handlePlayPauseVideo}
+            onRestartVideo={handleRestartVideo}
+            onTriggerVideoUpload={() => {
+              const input = document.getElementById('fall-detection-video-input') as HTMLInputElement | null;
+              input?.click();
+            }}
           />
 
           {/* Milestone B: Offline Sequence Export Panel */}
           <PoseSequencePanel
             captureState={captureState}
             bufferStats={bufferStats}
-            isCameraReady={cameraStatus === 'ready'}
+            isCameraReady={inputMode === 'video' ? Boolean(videoFile) : cameraStatus === 'ready'}
             onStartCapture={startCapture}
             onStopCapture={stopCapture}
             onClearCapture={clearCapture}

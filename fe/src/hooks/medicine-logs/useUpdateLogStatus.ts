@@ -16,6 +16,11 @@ export function useUpdateLogStatus(elderlyId: string | undefined, date: Date) {
         medicineLogKeys.logsByDate(elderlyId ?? '', dateString),
         (old) => old?.map((log) => (log.id === logId ? response.log : log)) ?? [],
       );
+      if (elderlyId) {
+        queryClient.invalidateQueries({
+          queryKey: medicineLogKeys.reports(elderlyId),
+        });
+      }
     },
     onError: () => {
       // Invalidate so the query refetches the current truth from the server

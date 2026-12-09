@@ -8,6 +8,7 @@ interface DailyProgressProps {
 export const DailyProgress: React.FC<DailyProgressProps> = ({ logs }) => {
   const total = logs.length;
   const taken = logs.filter(log => log.status === 'Taken').length;
+  const notTaken = logs.filter(log => log.status === 'Not Taken').length;
   const skipped = logs.filter(log => log.status === 'Skipped').length;
   const missed = logs.filter(log => log.status === 'Missed').length;
   
@@ -76,11 +77,17 @@ export const DailyProgress: React.FC<DailyProgressProps> = ({ logs }) => {
       </div>
       
       {total > 0 && (
-        <div className="mt-6 pt-4 border-t flex justify-between text-xs font-medium">
+        <div className="mt-6 pt-4 border-t flex flex-wrap gap-2 justify-between text-xs font-medium">
           <div className="flex items-center gap-1 text-emerald-600">
             <div className="w-2 h-2 rounded-full bg-emerald-500"></div>
             Taken: {taken}
           </div>
+          {notTaken > 0 && (
+            <div className="flex items-center gap-1 text-rose-600">
+              <div className="w-2 h-2 rounded-full bg-rose-500"></div>
+              Not Taken: {notTaken}
+            </div>
+          )}
           <div className="flex items-center gap-1 text-orange-600">
             <div className="w-2 h-2 rounded-full bg-orange-500"></div>
             Skipped: {skipped}

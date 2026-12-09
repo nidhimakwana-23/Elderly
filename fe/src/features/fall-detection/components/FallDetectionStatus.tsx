@@ -9,6 +9,7 @@ interface FallDetectionStatusProps {
 
 export const FallDetectionStatus: React.FC<FallDetectionStatusProps> = ({ state, stats }) => {
   const scorePercent = Math.min(100, Math.round(stats.lastScore * 100));
+  const peakPercent = Math.min(100, Math.round((stats.peakScore ?? stats.lastScore) * 100));
 
   const getStateBadge = () => {
     switch (state) {
@@ -52,19 +53,19 @@ export const FallDetectionStatus: React.FC<FallDetectionStatusProps> = ({ state,
         <div className="flex justify-between items-center text-xs text-gray-600 mb-1">
           <span className="font-medium">Fall Risk Probability</span>
           <span className="font-bold font-mono">
-            {scorePercent}% (Threshold: 10%)
+            {scorePercent}% {peakPercent > scorePercent ? `(Peak: ${peakPercent}%)` : ''} (Threshold: 50%)
           </span>
         </div>
         <div className="w-full h-3 bg-gray-100 rounded-full overflow-hidden relative border border-gray-200">
-          {/* Threshold marker at 10% */}
+          {/* Threshold marker at 50% */}
           <div
             className="absolute top-0 bottom-0 w-0.5 bg-red-400 z-10"
-            style={{ left: '10%' }}
-            title="Decision Threshold (0.1)"
+            style={{ left: '50%' }}
+            title="Decision Threshold (0.50)"
           />
           <div
             className={`h-full transition-all duration-300 ${
-              scorePercent >= 10 ? 'bg-red-500' : scorePercent >= 5 ? 'bg-amber-400' : 'bg-emerald-500'
+              scorePercent >= 50 ? 'bg-red-500' : scorePercent >= 35 ? 'bg-amber-400' : 'bg-emerald-500'
             }`}
             style={{ width: `${scorePercent}%` }}
           />
@@ -105,6 +106,14 @@ export const FallDetectionStatus: React.FC<FallDetectionStatusProps> = ({ state,
           </div>
         </div>
       </div>
+
+      {/* Inference diagnostic warning (if service unreachable or window invalid) */}
+      {stats.lastError && (
+        <div className="mt-3 p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs flex items-start gap-2">
+          <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+          <span>{stats.lastError}</span>
+        </div>
+      )}
 
       {/* Privacy note */}
       <div className="mt-3 pt-2 border-t border-gray-100 flex items-center gap-1.5 text-[11px] text-gray-500">

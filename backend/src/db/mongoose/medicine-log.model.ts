@@ -20,7 +20,7 @@ const MedicineLogSchema = new Schema(
     takenTime:     { type: String, default: null },
     status: {
       type: String,
-      enum: ['Pending', 'Taken', 'Skipped', 'Missed'],
+      enum: ['Pending', 'Taken', 'Not Taken', 'Skipped', 'Missed'],
       required: true,
       default: 'Pending',
     },
@@ -30,6 +30,15 @@ const MedicineLogSchema = new Schema(
       enum: ['Morning', 'Afternoon', 'Evening', 'Night'],
     },
     remarks:   { type: String },
+    inputMethod: {
+      type: String,
+      enum: ['MANUAL', 'VOICE'],
+      default: 'MANUAL',
+    },
+    recognizedText: { type: String },
+    confirmationTimestamp: { type: String, default: null },
+    detectedIntent: { type: String },
+    voiceLanguage: { type: String },
     createdAt: { type: String, required: true },
     updatedAt: { type: String, required: true },
     /** Soft-delete timestamp. Null/absent means the record is active. */

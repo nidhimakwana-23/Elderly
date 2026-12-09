@@ -1,5 +1,10 @@
 import axiosInstance from '../lib/axios';
-import type { MedicineLog, MedicineReportSummary } from '../types/medication';
+import type {
+  MedicineLog,
+  MedicineReportSummary,
+  MedicineStatus,
+  VoiceAdherenceResponse,
+} from '../types/medication';
 
 const LOGS_BASE = '/medicine-logs';
 const REPORT_BASE = '/medicine-report';
@@ -13,17 +18,23 @@ export interface GetLogsResponse {
 export async function getMedicineLogs(
   elderlyId: string,
   date?: string,
+  sync?: boolean,
 ): Promise<GetLogsResponse> {
+  const params: Record<string, string> = {};
+  if (date) params.date = date;
+  if (sync) params.sync = 'true';
+
   const res = await axiosInstance.get<GetLogsResponse>(`${LOGS_BASE}/${elderlyId}`, {
-    params: date ? { date } : undefined,
+    params: Object.keys(params).length > 0 ? params : undefined,
   });
   return res.data;
 }
 
 export interface UpdateLogStatusPayload {
-  status: 'Taken' | 'Skipped';
+  status: MedicineStatus;
   skippedReason?: string;
   takenTime?: string;
+  inputMethod?: 'MANUAL' | 'VOICE';
 }
 
 export interface UpdateLogStatusResponse {
@@ -37,6 +48,27 @@ export async function updateLogStatus(
 ): Promise<UpdateLogStatusResponse> {
   const res = await axiosInstance.patch<UpdateLogStatusResponse>(
     `${LOGS_BASE}/${logId}/status`,
+    payload,
+  );
+  return res.data;
+}
+
+export interface ProcessVoiceAdherencePayload {
+  patientId?: string;
+  recognizedText: string;
+  language?: string;
+  scheduledDate?: string;
+  speechConfidence?: number;
+  selectedLogId?: string;
+  pendingIntent?: 'MEDICINE_TAKEN' | 'MEDICINE_NOT_TAKEN' | 'MEDICINE_PENDING';
+  candidateLogIds?: string[];
+}
+
+export async function processVoiceAdherence(
+  payload: ProcessVoiceAdherencePayload,
+): Promise<VoiceAdherenceResponse> {
+  const res = await axiosInstance.post<VoiceAdherenceResponse>(
+    `${LOGS_BASE}/voice`,
     payload,
   );
   return res.data;

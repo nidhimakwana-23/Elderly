@@ -17,6 +17,7 @@ import { EmergencyRequestSchema, CreateEmergencyDtoSchema } from './src/emergenc
 import { PrescriptionSchema, CreatePrescriptionDtoSchema } from './src/prescription/prescription.types';
 import { ChatbotIntentRequestSchema, IntentPredictionSchema, ChatbotResponseSchema } from './src/chatbot/chatbot.types';
 import { FallEventSchema, CreateFallEventDtoSchema, FallNotificationSchema } from './src/fall-detection/fall-detection.types';
+import { VoiceAdherenceRequestSchema } from './src/medicine-logs/medicine-logs.types';
 
 // ─── DB Connection ────────────────────────────────────────────────────────────
 import { connectDB } from './src/db/mongoose/connection';
@@ -39,6 +40,7 @@ import { AuthService } from './src/auth/auth.service';
 import { FamilyService } from './src/family/family.service';
 import { MedicineService } from './src/medicine/medicine.service';
 import { MedicineLogsService } from './src/medicine-logs/medicine-logs.service';
+import { VoiceAdherenceService } from './src/medicine-logs/voice-adherence.service';
 import { HealthCheckService } from './src/health-check/health-check.service';
 import { DoctorService } from './src/doctor/doctor.service';
 import { AppointmentService } from './src/appointment/appointment.service';
@@ -120,7 +122,8 @@ const fallNotificationRepository = new MongooseFallNotificationRepository();
 const authService = new AuthService(userRepository);
 const familyService = new FamilyService(userRepository);
 const medicineService = new MedicineService(medicineRepository);
-const medicineLogsService = new MedicineLogsService(medicineLogsRepository);
+const medicineLogsService = new MedicineLogsService(medicineLogsRepository, medicineRepository);
+const voiceAdherenceService = new VoiceAdherenceService(medicineLogsService);
 const healthCheckService = new HealthCheckService(healthCheckRepository);
 const doctorService = new DoctorService(doctorRepository);
 const appointmentService = new AppointmentService(appointmentRepository, doctorRepository);
@@ -140,7 +143,7 @@ const fallDetectionService = new FallDetectionService(fallEventRepository, fallN
 const authController = new AuthController(authService);
 const familyController = new FamilyController(familyService);
 const medicineController = new MedicineController(medicineService);
-const medicineLogsController = new MedicineLogsController(medicineLogsService);
+const medicineLogsController = new MedicineLogsController(medicineLogsService, voiceAdherenceService);
 const healthCheckController = new HealthCheckController(healthCheckService);
 const doctorController = new DoctorController(doctorService);
 const appointmentController = new AppointmentController(appointmentService, doctorService);
@@ -222,6 +225,7 @@ const swaggerOptions = {
         FallEvent: z.toJSONSchema(FallEventSchema, { target: 'openapi-3.0' }),
         CreateFallEventDto: z.toJSONSchema(CreateFallEventDtoSchema, { target: 'openapi-3.0' }),
         FallNotification: z.toJSONSchema(FallNotificationSchema, { target: 'openapi-3.0' }),
+        VoiceAdherenceRequest: z.toJSONSchema(VoiceAdherenceRequestSchema, { target: 'openapi-3.0' }),
       },
     },
   },

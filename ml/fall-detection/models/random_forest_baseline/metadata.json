@@ -1,0 +1,56 @@
+{
+  "model_name": "random_forest",
+  "model_version": "1.1.0-kaggle",
+  "pipeline_name": "fall-detection-kaggle-trained",
+  "feature_names": [
+    "torso_angle_mean",
+    "torso_angle_max",
+    "torso_angle_min",
+    "torso_angle_range",
+    "aspect_ratio_mean",
+    "aspect_ratio_max",
+    "aspect_ratio_min",
+    "hip_y_mean",
+    "hip_y_max",
+    "horizontal_duration_ratio",
+    "torso_length_mean",
+    "torso_angle_max_rate",
+    "hip_y_delta",
+    "hip_max_downward_velocity",
+    "hip_vertical_acceleration",
+    "aspect_ratio_delta",
+    "post_drop_stability",
+    "motion_energy_total",
+    "mean_landmark_visibility",
+    "valid_landmark_fraction",
+    "low_quality_frame_count"
+  ],
+  "feature_set": "geometry_temporal_quality",
+  "label_mapping": {
+    "normal": 0,
+    "fall": 1
+  },
+  "optimal_threshold": 0.57,
+  "preprocessing_config": {
+    "target_cadence_hz": 20.0,
+    "max_gap_interpolation_ms": 350,
+    "min_landmark_visibility": 0.3,
+    "min_valid_landmarks_per_frame": 11,
+    "min_valid_frames_ratio": 0.6,
+    "normalize_coordinates": true,
+    "normalization_method": "hip_centered_torso_scaled"
+  },
+  "windowing_config": {
+    "window_duration_s": 2.5,
+    "window_stride_s": 0.5,
+    "min_frames_per_window": 25,
+    "fall_event_min_overlap_ms": 500,
+    "ambiguous_margin_ms": 200
+  },
+  "validation_metrics": {
+    "roc_auc": 0.9639,
+    "best_f1": 0.8579,
+    "threshold": 0.57,
+    "val_samples": 1064
+  }
+}

@@ -17,6 +17,25 @@ export function createMedicineLogsRouter(
   // POST /api/medicine-logs
   router.post('/', controller.createLog);
 
+  /**
+   * @openapi
+   * /api/medicine-logs/voice:
+   *   post:
+   *     summary: Process spoken medicine adherence confirmation (English, Hindi, Gujarati)
+   *     security:
+   *       - bearerAuth: []
+   *     requestBody:
+   *       required: true
+   *       content:
+   *         application/json:
+   *           schema:
+   *             $ref: '#/components/schemas/VoiceAdherenceRequest'
+   *     responses:
+   *       200:
+   *         description: Voice intent classification and adherence update result
+   */
+  router.post('/voice', patientAccess, controller.processVoiceAdherence);
+
   // PATCH /api/medicine-logs/:id/status
   router.patch('/:id/status', controller.updateLogStatus);
 

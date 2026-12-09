@@ -5,8 +5,8 @@ import type { FallDetectionController } from './fall-detection.controller';
 export function createFallDetectionRouter(controller: FallDetectionController): Router {
   const router = Router();
 
-  // ML inference proxy endpoint
-  router.post('/predict', requireAuth, (req, res) => controller.predict(req, res));
+  // ML inference proxy endpoint (stateless prediction, no auth gate so live video streams don't stall on token expiration)
+  router.post('/predict', (req, res) => controller.predict(req, res));
 
   // Fall event management
   router.post('/events', requireAuth, (req, res) => controller.createEvent(req, res));
